@@ -8,6 +8,7 @@
 %bcond_without	dbi		# database support via libdbi
 %bcond_without	grok		# mmgrok support
 %bcond_without	gssapi		# GSSAPI Kerberos 5 support
+%bcond_with	impstats_push	# no impstats native push (VictoriaMetrics Remote Write)
 %bcond_without	kafka		# Kafka output support
 %bcond_without	ksi		# log file signing support (via GuardTime KSI LS12)
 %bcond_without	lognorm		# normalization modules
@@ -33,31 +34,41 @@ Summary(pl.UTF-8):	Programy logujące zdarzenia w systemie i jądrze Linuksa
 Summary(pt_BR.UTF-8):	Registrador de log do sistema linux
 Summary(tr.UTF-8):	Linux sistem ve çekirdek kayıt süreci
 Name:		rsyslog
-Version:	8.2512.0
-Release:	2
+Version:	8.2610.0
+Release:	1
 License:	GPL v3+
 Group:		Daemons
 #Source0Download: https://www.rsyslog.com/downloads/download-v8-stable/
 Source0:	https://www.rsyslog.com/files/download/rsyslog/%{name}-%{version}.tar.gz
-# Source0-md5:	744e44c74f9ecd97ee800c78dc8271d3
+# Source0-md5:	9d374643851365a2daefcdf43059259f
 Source1:	%{name}.init
 Source2:	%{name}.conf
 Source3:	%{name}.sysconfig
 Source4:	%{name}.logrotate
 Source5:	%{name}.service
 Patch0:		%{name}-tirpc.patch
+Patch1:		%{name}-omclickhouse-sql-escaping.patch
+Patch2:		%{name}-imuxsock-hardening.patch
+Patch3:		%{name}-imdtls-session-hardening.patch
+Patch4:		%{name}-omdtls-verify-peer.patch
+Patch5:		%{name}-mmanon-embedded-ipv4.patch
+Patch6:		%{name}-weekday-low-year.patch
+Patch7:		%{name}-json-escape-special.patch
 URL:		https://www.rsyslog.com/
 BuildRequires:	autoconf >= 2.61
 BuildRequires:	automake
-%{?with_zeromq:BuildRequires:	czmq-devel >= 3.0.2}
+%{?with_curl:BuildRequires:	curl-devel >= 7.75.0}
+%{?with_impstats_push:BuildRequires:	curl-devel >= 7.40.0}
+%{?with_zeromq:BuildRequires:	czmq-devel >= 4.0.0}
 %{?with_grok:BuildRequires:	glib2-devel >= 2.0}
 BuildRequires:	gnutls-devel >= 1.4.0
 %{?with_grok:BuildRequires:	grok-devel}
 %{?with_gssapi:BuildRequires:	heimdal-devel}
 %{?with_redis:BuildRequires:	hiredis-devel >= 0.10.1}
 BuildRequires:	libdbi-devel
+%{?with_redis:BuildRequires:	libevent-devel >= 2.0}
 BuildRequires:	libestr-devel >= 0.1.9
-BuildRequires:	libfastjson-devel >= 0.99.8
+BuildRequires:	libfastjson-devel >= 0.99.9
 BuildRequires:	libgcrypt-devel >= 1.11.2-2
 %{?with_ksi:BuildRequires:	libksi-devel >= 3.19.0}
 %{?with_rfc3195:BuildRequires:	liblogging-rfc3195-devel >= 1.0.1}
@@ -75,14 +86,19 @@ BuildRequires:	zstd-devel >= 1.4.0
 %{?with_mysql:BuildRequires:	mysql-devel}
 %{?with_snmp:BuildRequires:	net-snmp-devel}
 %{?with_openssl:BuildRequires:	openssl-devel >= 1.1.0}
-%{?with_amqp:BuildRequires:	qpid-proton-c-devel >= 0.9}
+%{?with_amqp:BuildRequires:	qpid-proton-c-devel >= 0.13}
 BuildRequires:	pkgconfig
 %{?with_pgsql:BuildRequires:	postgresql-devel}
+%{?with_curl:BuildRequires:	protobuf-c-devel >= 1.0.0}
+%{?with_impstats_push:BuildRequires:	protobuf-c-devel >= 1.0.0}
+BuildRequires:	python3
 %{?with_rabbitmq:BuildRequires:	rabbitmq-c-devel >= 0.2.0}
 BuildRequires:	rpmbuild(macros) >= 1.626
+%{?with_impstats_push:BuildRequires:	snappy-devel}
 %{?with_systemd:BuildRequires:	systemd-devel >= 1:234}
 %{?with_tcl:BuildRequires:	tcl-devel}
 BuildRequires:	xxHash-devel
+BuildRequires:	yaml-devel
 BuildRequires:	zlib-devel
 Requires(post):	fileutils
 Requires(post):	sed >= 4.0
@@ -101,7 +117,7 @@ Requires(post,preun,postun):	systemd-units >= 38
 # (just it doesn't log kernel buffer into syslog)
 # Requires:	klogd
 Requires:	libestr >= 0.1.9
-Requires:	libfastjson >= 0.99.8
+Requires:	libfastjson >= 0.99.9
 Requires:	liblogging-stdlog >= 1.0.3
 Requires:	logrotate >= 3.2-3
 Requires:	psmisc >= 20.1
@@ -161,21 +177,23 @@ Group:		Daemons
 Requires:	%{name} = %{version}-%{release}
 
 %description http
-HTTP support modules for rsyslog: http function module, docker input
-module, clickhouse output module, elasticsearch output module, http
-output module and httpfs output module.
+HTTP support modules for rsyslog: http function module, docker and
+kubernetes input modules, clickhouse, elasticsearch, http, httpfs,
+AWS CloudWatch Logs, AWS Kinesis, Azure Monitor Logs and OpenTelemetry
+output modules.
 
 %description http -l pl.UTF-8
-Moduły obsługujące HTTP dla rsysloga: moduł funkcji http, moduł
-wejściowy docker, moduł wyjściowy clickhouse, moduł wyjściowy
-elasticsearch i moduł wyjściowy http i moduł wyjściowy httpfs.
+Moduły obsługujące HTTP dla rsysloga: moduł funkcji http, moduły
+wejściowe docker i kubernetes oraz moduły wyjściowe clickhouse,
+elasticsearch, http, httpfs, AWS CloudWatch Logs, AWS Kinesis, Azure
+Monitor Logs i OpenTelemetry.
 
 %package czmq
 Summary:	0MQ input/output support for rsyslog
 Summary(pl.UTF-8):	Obsługa wejścia/wyjścia 0MQ dla rsysloga
 Group:		Daemons
 Requires:	%{name} = %{version}-%{release}
-Requires:	czmq >= 3.0.2
+Requires:	czmq >= 4.0.0
 
 %description czmq
 0MQ input/output support for rsyslog.
@@ -260,7 +278,7 @@ Summary:	GuardTime KSI-LS12 signing support for rsyslog
 Summary(pl.UTF-8):	Obsługa podpisów GuardTime KSI-LS12 dl rsysloga
 Group:		Daemons
 Requires:	%{name} = %{version}-%{release}
-Requires:	libksi-devel >= 3.19.0
+Requires:	libksi >= 3.19.0
 
 %description ksi
 GuardTime KSI-LS12 signing support for rsyslog.
@@ -316,7 +334,7 @@ Summary:	AMQP1 output support for rsyslog
 Summary(pl.UTF-8):	Obsługa wyjścia AMQP1 do rsysloga
 Group:		Daemons
 Requires:	%{name} = %{version}-%{release}
-Requires:	qpid-proton-c >= 0.9
+Requires:	qpid-proton-c >= 0.13
 
 %description amqp
 This output plugin enables rsyslog to send messages to an AMQP 1.0
@@ -451,13 +469,36 @@ Ten moduł jest podobny do zwykłego przekaźnika UDP, ale pozwana na
 fałszowanie adresu nadawcy. Dodatkowo umożliwia wysyłanie
 naprzemiennie z pewnej liczby portów źródłowych.
 
+%package segqueue
+Summary:	Tool to inspect and repair rsyslog disk queue files
+Summary(pl.UTF-8):	Narzędzie do sprawdzania i naprawy plików kolejek dyskowych rsysloga
+Group:		Applications/System
+Requires:	python3-modules
+
+%description segqueue
+rsyslog-segqueue inspects, exports and repairs rsyslog segmentedDisk
+queue stores.
+
+%description segqueue -l pl.UTF-8
+rsyslog-segqueue sprawdza, eksportuje i naprawia magazyny kolejek
+segmentedDisk rsysloga.
+
 %prep
 %setup -q
 %patch -P0 -p1
+%patch -P1 -p1
+%patch -P2 -p1
+%patch -P3 -p1
+%patch -P4 -p1
+%patch -P5 -p1
+%patch -P6 -p1
+%patch -P7 -p1
 
 %{__mv} contrib/imczmq/README{,.imczmq}
 %{__mv} contrib/omczmq/README{,.omczmq}
 %{__mv} plugins/omelasticsearch/README{,.omelasticsearch}
+
+%{__sed} -i -e '1s,^#!/usr/bin/env python3$,#!%{__python3},' tools/rsyslog-segqueue
 
 %build
 %{__libtoolize}
@@ -465,6 +506,7 @@ naprzemiennie z pewnej liczby portów źródłowych.
 %{__autoconf}
 %{__autoheader}
 %{__automake}
+# lognorm turbo needs liblognorm >= 2.1.0 built with --enable-turbo
 %configure \
 	--disable-silent-rules \
 	%{?with_curl:--enable-clickhouse} \
@@ -473,22 +515,27 @@ naprzemiennie z pewnej liczby portów źródłowych.
 	%{!?with_curl:--disable-fmhttp} \
 	--enable-gnutls \
 	%{?with_gssapi:--enable-gssapi-krb5} \
+	--enable-imbeats \
 	--enable-imbatchreport \
 	--enable-imdiag \
 	%{?with_curl:--enable-imdocker} \
 	--enable-imfile \
+	--enable-imfifo \
 	%{?with_zeromq:--enable-imczmq} \
 	%{?with_openssl:--enable-imdtls} \
 	%{?with_redis:--enable-imhiredis} \
 	%{?with_systemd:--enable-imjournal} \
 	%{?with_kafka:--enable-imkafka} \
+	%{?with_curl:--enable-imkubernetes} \
 	--enable-improg \
 	--enable-impstats \
+	%{__enable_disable impstats_push impstats-push} \
 	--enable-imptcp \
 	--enable-imtuxedoulog \
 	%{?with_ksi:--enable-ksi-ls12} \
 	%{?with_dbi:--enable-libdbi} \
 	%{!?with_systemd:--disable-libsystemd} \
+	--enable-libyaml \
 	--enable-libzstd \
 	--enable-mail \
 	--enable-mmanon \
@@ -511,15 +558,18 @@ naprzemiennie z pewnej liczby portów źródłowych.
 	--enable-mmutf8fix \
 	%{?with_mysql:--enable-mysql} \
 	%{?with_amqp:--enable-omamqp1} \
+	%{?with_curl:--enable-omawslogshlc} \
+	%{?with_curl:--enable-omazuredce} \
 	%{?with_zeromq:--enable-omczmq} \
 	%{?with_openssl:--enable-omdtls} \
-	--enable-omfile-hardened \
 	%{?with_curl:--enable-omhttp} \
 	%{?with_curl:--enable-omhttpfs} \
 	%{?with_redis:--enable-omhiredis} \
 	%{?with_systemd:--enable-omjournal} \
 	%{?with_kafka:--enable-omkafka} \
+	%{__enable_disable curl omkinesis} \
 	%{?with_mongodb:--enable-ommongodb} \
+	%{?with_curl:--enable-omotel} \
 	--enable-omprog \
 	%{?with_rabbitmq:--enable-omrabbitmq} \
 	--enable-omruleset \
@@ -541,6 +591,7 @@ naprzemiennie z pewnej liczby portów źródłowych.
 	%{?with_relp:--enable-relp} \
 	%{?with_rfc3195:--enable-rfc3195} \
 	%{?with_snmp:--enable-snmp} \
+	%{?with_lognorm:--disable-turbo} \
 	--enable-unlimited-select \
 	--enable-usertools \
 	--with-systemdsystemunitdir=%{systemdunitdir}
@@ -625,7 +676,7 @@ fi
 %files
 %defattr(644,root,root,755)
 %doc AUTHORS ChangeLog README.md
-%attr(755,root,root) %{_bindir}/logctl
+%{?with_mongodb:%attr(755,root,root) %{_bindir}/logctl}
 %attr(755,root,root) %{_bindir}/rscryutil
 %attr(755,root,root) %{_sbindir}/rsyslogd
 %dir %{_sysconfdir}/rsyslog.d
@@ -648,7 +699,9 @@ fi
 %dir %{_libdir}/rsyslog
 %attr(755,root,root) %{_libdir}/rsyslog/fmhash.so
 %attr(755,root,root) %{_libdir}/rsyslog/imbatchreport.so
+%attr(755,root,root) %{_libdir}/rsyslog/imbeats.so
 %attr(755,root,root) %{_libdir}/rsyslog/imdiag.so
+%attr(755,root,root) %{_libdir}/rsyslog/imfifo.so
 %attr(755,root,root) %{_libdir}/rsyslog/imfile.so
 %{?with_systemd:%attr(755,root,root) %{_libdir}/rsyslog/imjournal.so}
 %attr(755,root,root) %{_libdir}/rsyslog/imklog.so
@@ -682,7 +735,6 @@ fi
 %attr(755,root,root) %{_libdir}/rsyslog/mmsnmptrapd.so
 %attr(755,root,root) %{_libdir}/rsyslog/mmtaghostname.so
 %attr(755,root,root) %{_libdir}/rsyslog/mmutf8fix.so
-%attr(755,root,root) %{_libdir}/rsyslog/omfile-hardened.so
 %{?with_systemd:%attr(755,root,root) %{_libdir}/rsyslog/omjournal.so}
 %attr(755,root,root) %{_libdir}/rsyslog/ommail.so
 %attr(755,root,root) %{_libdir}/rsyslog/omprog.so
@@ -706,10 +758,15 @@ fi
 %doc plugins/omelasticsearch/README.omelasticsearch
 %attr(755,root,root) %{_libdir}/rsyslog/fmhttp.so
 %attr(755,root,root) %{_libdir}/rsyslog/imdocker.so
+%attr(755,root,root) %{_libdir}/rsyslog/imkubernetes.so
+%attr(755,root,root) %{_libdir}/rsyslog/omawslogshlc.so
+%attr(755,root,root) %{_libdir}/rsyslog/omazuredce.so
 %attr(755,root,root) %{_libdir}/rsyslog/omclickhouse.so
 %attr(755,root,root) %{_libdir}/rsyslog/omelasticsearch.so
 %attr(755,root,root) %{_libdir}/rsyslog/omhttp.so
 %attr(755,root,root) %{_libdir}/rsyslog/omhttpfs.so
+%attr(755,root,root) %{_libdir}/rsyslog/omkinesis.so
+%attr(755,root,root) %{_libdir}/rsyslog/omotel.so
 %endif
 
 %if %{with gssapi}
@@ -849,3 +906,7 @@ fi
 %files udpspoof
 %defattr(644,root,root,755)
 %attr(755,root,root) %{_libdir}/rsyslog/omudpspoof.so
+
+%files segqueue
+%defattr(644,root,root,755)
+%attr(755,root,root) %{_bindir}/rsyslog-segqueue

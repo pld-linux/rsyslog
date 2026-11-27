@@ -1,16 +1,16 @@
---- rsyslog-8.2008.0/configure.ac.orig	2020-08-25 10:39:08.000000000 +0200
-+++ rsyslog-8.2008.0/configure.ac	2020-10-13 07:15:01.274384785 +0200
-@@ -93,6 +93,8 @@
+--- rsyslog-8.2610.0.orig/configure.ac
++++ rsyslog-8.2610.0/configure.ac
+@@ -91,6 +91,8 @@
  
- PKG_CHECK_MODULES([LIBFASTJSON], [libfastjson >= 0.99.8],,)
+ PKG_CHECK_MODULES([LIBFASTJSON], [libfastjson >= 0.99.9],,)
  
 +PKG_CHECK_MODULES([LIBTIRPC], [libtirpc])
 +
  AC_DEFINE_UNQUOTED([PLATFORM_ID], ["${host}"], [platform id for display purposes])
  # we don't mind if we don't have the lsb_release utility. But if we have, it's
  # nice to have the extra information.
---- rsyslog-8.2008.0/contrib/mmgrok/Makefile.am.orig	2020-03-30 11:33:29.000000000 +0200
-+++ rsyslog-8.2008.0/contrib/mmgrok/Makefile.am	2020-10-13 07:15:27.987573401 +0200
+--- rsyslog-8.2610.0.orig/contrib/mmgrok/Makefile.am
++++ rsyslog-8.2610.0/contrib/mmgrok/Makefile.am
 @@ -1,8 +1,8 @@
  pkglib_LTLIBRARIES = mmgrok.la
  

@@ -1,0 +1,20 @@
+# CVE-2026-129837: OOB read on weekday of low-year timestamp; upstream 59c3657b0 (code only)
+diff --git a/runtime/datetime.c b/runtime/datetime.c
+index e3fd69c..f904d8a 100644
+--- a/runtime/datetime.c
++++ b/runtime/datetime.c
+@@ -1187,6 +1187,7 @@ int getWeekdayNbr(struct syslogTime *ts) {
+     }
+     wday = ((36525 * g) / 100) + ((306 * f) / 10) + ts->day - 621049;
+     wday %= 7;
++    if (wday < 0) wday += 7;
+     return wday;
+ }
+ 
+@@ -1387,4 +1388,4 @@ BEGINAbstractObjClassInit(datetime, 1, OBJ_IS_CORE_MODULE) /* class, version */
+ ENDObjClassInit(datetime)
+ 
+ /* vi:set ai:
+- */
+\ No newline at end of file
++ */

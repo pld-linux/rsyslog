@@ -1,0 +1,267 @@
+# CVE-2026-129829, CVE-2026-129830, CVE-2026-129831, CVE-2026-129832, CVE-2026-129838; upstream c0e524c50 02c74f597 fc9a1e91d 4922c251b b78142961 3e55c09d6 (code only)
+diff --git a/plugins/imuxsock/imuxsock.c b/plugins/imuxsock/imuxsock.c
+index 2a75cd8..2f1e9fc 100644
+--- a/plugins/imuxsock/imuxsock.c
++++ b/plugins/imuxsock/imuxsock.c
+@@ -782,10 +782,13 @@ static void fixPID(uchar *bufTAG, int *lenTag, struct ucred *cred) {
+ 
+     lenPID = snprintf(bufPID, sizeof(bufPID), "[%lu]:", (unsigned long)cred->pid);
+ 
+-    for (i = *lenTag; i >= 0 && bufTAG[i] != '['; --i) /*JUST SKIP*/
++    for (i = *lenTag - 1; i >= 0 && bufTAG[i] != '['; --i) /*JUST SKIP*/
+         ;
+ 
+-    if (i < 0) i = *lenTag - 1; /* go right at end of TAG, pid was not present (-1 for ':') */
++    if (i < 0) {
++        i = *lenTag;
++        if (i > 0 && bufTAG[i - 1] == ':') --i;
++    }
+ 
+     if (i + lenPID > CONF_TAG_MAXSIZE) return; /* do not touch, as things would break */
+ 
+@@ -866,29 +869,40 @@ finalize_it:
+  * It is assumed the output buffer is large enough. Returns the number of
+  * characters added.
+  */
+-static int copyescaped(uchar *dstbuf, uchar *inbuf, int inlen) {
++static size_t copyescaped(uchar *dstbuf, const uchar *inbuf, const int inlen) {
++    static const uchar hex[] = "0123456789abcdef";
+     int iDst, iSrc;
+ 
+     *dstbuf = '"';
+-    for (iDst = 1, iSrc = 0; iSrc < inlen; ++iDst, ++iSrc) {
++    for (iDst = 1, iSrc = 0; iSrc < inlen; ++iSrc) {
+         if (inbuf[iSrc] == '"' || inbuf[iSrc] == '\\') {
+             dstbuf[iDst++] = '\\';
++            dstbuf[iDst++] = inbuf[iSrc];
++        } else if (iscntrl((unsigned char)inbuf[iSrc])) {
++            dstbuf[iDst++] = '\\';
++            dstbuf[iDst++] = 'x';
++            dstbuf[iDst++] = hex[inbuf[iSrc] >> 4];
++            dstbuf[iDst++] = hex[inbuf[iSrc] & 0x0f];
++        } else {
++            dstbuf[iDst++] = inbuf[iSrc];
+         }
+-        dstbuf[iDst] = inbuf[iSrc];
+     }
+     dstbuf[iDst++] = '"';
+-    return iDst;
++    return (size_t)iDst;
+ }
+ 
+ 
+-static size_t escapedLen(uchar *inbuf, int inlen) {
++static size_t escapedLen(const uchar *inbuf, const int inlen) {
+     size_t len = 2; /* surrounding quotes */
+ 
+     for (int i = 0; i < inlen; ++i) {
+         if (inbuf[i] == '"' || inbuf[i] == '\\') {
++            len += 2;
++        } else if (iscntrl((unsigned char)inbuf[i])) {
++            len += 4; /* \xNN */
++        } else {
+             ++len;
+         }
+-        ++len;
+     }
+     return len;
+ }
+@@ -909,6 +923,68 @@ finalize_it:
+ }
+ 
+ 
++static rsRetVal ensureTrustedPropSpace(
++    uchar **const dst, size_t *const dstLen, uchar *const stackDst, const size_t used, const size_t extra) {
++    uchar *newDst;
++    size_t needed;
++    size_t newLen;
++    DEFiRet;
++
++    if (extra > (size_t)-1 - used) {
++        ABORT_FINALIZE(RS_RET_ERR);
++    }
++    needed = used + extra;
++    if (needed <= *dstLen) {
++        FINALIZE;
++    }
++
++    newLen = *dstLen;
++    while (newLen < needed) {
++        if (newLen > (size_t)-1 / 2) {
++            newLen = needed;
++        } else {
++            newLen *= 2;
++        }
++    }
++
++    if (*dst == stackDst) {
++        CHKmalloc(newDst = malloc(newLen));
++        memcpy(newDst, *dst, used);
++    } else {
++        CHKmalloc(newDst = realloc(*dst, newLen));
++    }
++    *dst = newDst;
++    *dstLen = newLen;
++
++finalize_it:
++    RETiRet;
++}
++
++
++static rsRetVal appendEscapedTrustedProp(uchar **const dst,
++                                         size_t *const dstLen,
++                                         uchar *const stackDst,
++                                         size_t *const offs,
++                                         const uchar *const name,
++                                         const size_t nameLen,
++                                         const uchar *const value,
++                                         const int valueLen) {
++    size_t escaped;
++    DEFiRet;
++
++    escaped = escapedLen(value, valueLen);
++    if (nameLen > (size_t)-1 - escaped || nameLen + escaped > (size_t)-1 - 2) {
++        ABORT_FINALIZE(RS_RET_ERR);
++    }
++    CHKiRet(ensureTrustedPropSpace(dst, dstLen, stackDst, *offs, nameLen + escaped + 2));
++    CHKiRet(appendTrustedProp(*dst, *dstLen, offs, name, nameLen));
++    *offs += copyescaped(*dst + *offs, value, valueLen);
++
++finalize_it:
++    RETiRet;
++}
++
++
+ /* submit received message to the queue engine
+  * We now parse the message according to expected format so that we
+  * can also mangle it if necessary.
+@@ -945,7 +1021,7 @@ static rsRetVal SubmitMsg(uchar *pRcv, int lenRcv, lstn_t *pLstn, struct ucred *
+     parse++;
+     pri = 0;
+     priDigitCount = 0;
+-    while (offs < lenMsg && isdigit(*parse)) {
++    while (offs < lenMsg && priDigitCount < 3 && isdigit(*parse)) {
+         pri = pri * 10 + *parse - '0';
+         ++parse;
+         ++offs;
+@@ -1021,22 +1097,17 @@ static rsRetVal SubmitMsg(uchar *pRcv, int lenRcv, lstn_t *pLstn, struct ucred *
+         } else {
+             uchar msgbuf[8192];
+             uchar *pmsgbuf = msgbuf;
+-            const size_t trustedPropBufLen = sizeof(propBuf) - 1;
+-            const size_t trustedPropMaxExtra = 3 + /* " @[" */
+-                                               96 + /* _PID/_UID/_GID tags plus maximum decimal values */
+-                                               7 + trustedPropBufLen + /* _COMM= */
+-                                               6 + trustedPropBufLen + /* _EXE= */
+-                                               10 + 2 + 2 * trustedPropBufLen + /* _CMDLINE= plus escaped value */
+-                                               2; /* closing bracket and NUL */
++            const size_t trustedPropFixedExtra = 3 + /* " @[" */
++                                                 96 + /* _PID/_UID/_GID tags plus maximum decimal values */
++                                                 2; /* closing bracket and NUL */
+             size_t msgbuf_size = sizeof(msgbuf);
+             size_t toffs; /* offset for trusted properties */
+-            size_t escaped;
+ 
+-            if ((size_t)lenRcv > (size_t)-1 - trustedPropMaxExtra) {
++            if ((size_t)lenRcv > (size_t)-1 - trustedPropFixedExtra) {
+                 ABORT_FINALIZE(RS_RET_ERR);
+             }
+-            if ((size_t)lenRcv + trustedPropMaxExtra > sizeof(msgbuf)) {
+-                msgbuf_size = (size_t)lenRcv + trustedPropMaxExtra;
++            if ((size_t)lenRcv + trustedPropFixedExtra > sizeof(msgbuf)) {
++                msgbuf_size = (size_t)lenRcv + trustedPropFixedExtra;
+                 CHKmalloc(pmsgbuf = malloc(msgbuf_size));
+             }
+ 
+@@ -1056,30 +1127,25 @@ static rsRetVal SubmitMsg(uchar *pRcv, int lenRcv, lstn_t *pLstn, struct ucred *
+             }
+ 
+             if (getTrustedProp(cred, "comm", propBuf, sizeof(propBuf), &lenProp) == RS_RET_OK) {
+-                if ((iRet = appendTrustedProp(pmsgbuf, msgbuf_size, &toffs, (uchar *)" _COMM=", 7)) != RS_RET_OK ||
+-                    (iRet = appendTrustedProp(pmsgbuf, msgbuf_size, &toffs, propBuf, (size_t)lenProp)) != RS_RET_OK) {
++                if ((iRet = appendEscapedTrustedProp(&pmsgbuf, &msgbuf_size, msgbuf, &toffs, (uchar *)" _COMM=", 7,
++                                                     propBuf, lenProp)) != RS_RET_OK) {
+                     if (pmsgbuf != msgbuf) free(pmsgbuf);
+                     FINALIZE;
+                 }
+             }
+             if (getTrustedExe(cred, propBuf, sizeof(propBuf), &lenProp) == RS_RET_OK) {
+-                if ((iRet = appendTrustedProp(pmsgbuf, msgbuf_size, &toffs, (uchar *)" _EXE=", 6)) != RS_RET_OK ||
+-                    (iRet = appendTrustedProp(pmsgbuf, msgbuf_size, &toffs, propBuf, (size_t)lenProp)) != RS_RET_OK) {
++                if ((iRet = appendEscapedTrustedProp(&pmsgbuf, &msgbuf_size, msgbuf, &toffs, (uchar *)" _EXE=", 6,
++                                                     propBuf, lenProp)) != RS_RET_OK) {
+                     if (pmsgbuf != msgbuf) free(pmsgbuf);
+                     FINALIZE;
+                 }
+             }
+             if (getTrustedProp(cred, "cmdline", propBuf, sizeof(propBuf), &lenProp) == RS_RET_OK) {
+-                if ((iRet = appendTrustedProp(pmsgbuf, msgbuf_size, &toffs, (uchar *)" _CMDLINE=", 10)) != RS_RET_OK) {
++                if ((iRet = appendEscapedTrustedProp(&pmsgbuf, &msgbuf_size, msgbuf, &toffs, (uchar *)" _CMDLINE=", 10,
++                                                     propBuf, lenProp)) != RS_RET_OK) {
+                     if (pmsgbuf != msgbuf) free(pmsgbuf);
+                     FINALIZE;
+                 }
+-                escaped = escapedLen(propBuf, lenProp);
+-                if (escaped > msgbuf_size || toffs > msgbuf_size - escaped) {
+-                    if (pmsgbuf != msgbuf) free(pmsgbuf);
+-                    ABORT_FINALIZE(RS_RET_ERR);
+-                }
+-                toffs += (size_t)copyescaped(pmsgbuf + toffs, propBuf, lenProp);
+             }
+ 
+             /* finalize string */
+@@ -1113,8 +1179,14 @@ static rsRetVal SubmitMsg(uchar *pRcv, int lenRcv, lstn_t *pLstn, struct ucred *
+          * seems to be different in practice, and this is why we now have choices...
+          * rgerhards, 2015-03-03
+          */
+-        parser.SanitizeMsg(pMsg);
+-        lenMsg = pMsg->iLenRawMsg - offs; /* SanitizeMsg() may have changed the size */
++        CHKiRet(parser.SanitizeMsg(pMsg));
++        /* Sanitizing may shorten the raw message. Never reuse a PRI cursor
++         * outside the current representation. */
++        if (offs >= pMsg->iLenRawMsg) {
++            pMsg->msgFlags |= NEEDS_PARSING;
++            goto submit;
++        }
++        lenMsg = pMsg->iLenRawMsg - offs;
+         parse = pMsg->pszRawMsg + offs;
+         msgSetPRI(pMsg, pri);
+         MsgSetAfterPRIOffs(pMsg, priValid ? offs + 1 : 0);
+@@ -1138,16 +1210,20 @@ static rsRetVal SubmitMsg(uchar *pRcv, int lenRcv, lstn_t *pLstn, struct ucred *
+                 }
+             }
+         } else { /* if we pulled the time from the system, we need to update the message text */
+-            uchar *tmpParse = parse; /* just to check correctness of TS */
+-            if (datetime.ParseTIMESTAMP3339(&dummyTS, &tmpParse, &lenMsg) == RS_RET_OK ||
+-                datetime.ParseTIMESTAMP3164(&dummyTS, &tmpParse, &lenMsg, NO_PARSE3164_TZSTRING,
++            uchar *tmpParse = parse;
++            int remaining = lenMsg;
++            if (datetime.ParseTIMESTAMP3339(&dummyTS, &tmpParse, &remaining) == RS_RET_OK ||
++                datetime.ParseTIMESTAMP3164(&dummyTS, &tmpParse, &remaining, NO_PARSE3164_TZSTRING,
+                                             NO_PERMIT_YEAR_AFTER_TIME) == RS_RET_OK) {
+-                /* We modify the message only if it contained a valid timestamp,
+-                otherwise we do not touch it at all. */
+-                datetime.formatTimestamp3164(&st, (char *)parse, 0);
+-                parse[15] = ' '; /* re-write \0 from fromatTimestamp3164 by SP */
+-                /* update "counters" to reflect processed timestamp */
+-                parse += 16;
++                /* The permissive parsers accept timestamps shorter than the fixed
++                 * replacement. Only overwrite bytes belonging to the timestamp,
++                 * and keep the parser's cursor paired with its remaining length. */
++                if (tmpParse - parse == 16) {
++                    datetime.formatTimestamp3164(&st, (char *)parse, 0);
++                    parse[15] = ' '; /* replace the formatter's terminating NUL */
++                }
++                parse = tmpParse;
++                lenMsg = remaining;
+             }
+         }
+ 
+@@ -1166,6 +1242,7 @@ static rsRetVal SubmitMsg(uchar *pRcv, int lenRcv, lstn_t *pLstn, struct ucred *
+         pMsg->msgFlags |= NEEDS_PARSING;
+     }
+ 
++submit:
+     MsgSetRcvFrom(pMsg, pLstn->hostName == NULL ? glbl.GetLocalHostNameProp() : pLstn->hostName);
+     CHKiRet(MsgSetRcvFromIP(pMsg, pLocalHostIP));
+     MsgSetRuleset(pMsg, pLstn->pRuleset);
